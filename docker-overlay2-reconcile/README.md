@@ -56,6 +56,54 @@ journalctl -u docker -b --since '-5min' | grep -iE 'layer|error'
 Options: `--root <path>` (default from `docker info`, fallback `/opt/docker`),
 `--out <path>` (default `<script dir>/audit/reconcile-<timestamp>`).
 
+## `--whois` – which image / container owns an overlay2 directory?
+
+Security scanners and file-integrity tools report findings by **host path**, e.g.
+
+```
+/opt/docker/overlay2/65387f…283/diff/usr/lib/jvm/jdk-17.0.20.1-bellsoft-x86_64
+```
+
+and leave you guessing which image to rebuild or which container to redeploy.
+`--whois` accepts a bare id, the overlay2 directory, any path **below** it (`…/diff/…`)
+or a short `overlay2/l/XXXX` symlink, and resolves it through `layerdb`:
+
+```bash
+./overlay2-reconcile.sh --whois /opt/docker/overlay2/65387f…283/diff/usr/lib/jvm/jdk-17.0.20.1-bellsoft-x86_64
+```
+
+```
+overlay2 dir : 65387f…283
+size         : 312M
+mtime        : 2025-09-29 10:41:07
+type         : image layer
+chain-id     : sha256:9cf4c9bb…
+diff-id      : sha256:d2…
+parent       : sha256:d1…
+layer size   : 298 MB (diff tar)
+
+Images containing this layer (position = layer index from bottom):
+  3f1a2b4c5d6e   registry/app:1.4.2, registry/app:latest  (layer 5/12)
+
+Containers running those images:
+  a1b2c3d4e5f6   app-prod                       registry/app:1.4.2        Up 3 days
+
+Direct references in GraphDriver.Data (containers):
+  app-prod
+```
+
+Possible `type` values:
+
+| type | meaning | action |
+|---|---|---|
+| `image layer` | shared read-only layer (cache-id → chain-id) | fix in the image (rebuild / pull newer tag), then redeploy listed containers |
+| `container R/W layer` | writable upper layer of one container (mount-id) | the file was changed/installed **inside** that container at runtime |
+| `container init layer` | tiny `-init` layer (hosts, resolv.conf…) | ignore |
+| `UNKNOWN` | not in layerdb | orphan – run the normal dry-run |
+
+An image layer listed with `(none – layer is not part of any current image)` is a dead
+layer: the finding refers to data no running software uses; reconcile removes it.
+
 ### Why Docker has to be stopped for `--apply`
 
 `layerdb` is loaded into daemon memory at start-up; editing it under a running daemon

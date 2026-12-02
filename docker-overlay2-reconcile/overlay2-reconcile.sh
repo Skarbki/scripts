@@ -26,19 +26,22 @@
 # Usage:
 #   ./overlay2-reconcile.sh                        # dry-run, Docker must be RUNNING
 #   ./overlay2-reconcile.sh --apply --from <DIR>   # Docker must be STOPPED; <DIR> = dry-run report dir
+#   ./overlay2-reconcile.sh --whois <id|path>      # identify which image(s)/container(s) use an
+#                                                  # overlay2 directory (id, path or path/diff/...)
 # Options:
 #   --root <path>   Docker root dir
 #   --out  <path>   report dir (default: <script dir>/audit/reconcile-<timestamp>)
 set -euo pipefail
 
-MODE="dry-run"; FROM=""; ROOT=""; OUT=""
+MODE="dry-run"; FROM=""; ROOT=""; OUT=""; WHOIS=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --apply) MODE="apply"; shift ;;
+    --whois) MODE="whois"; WHOIS="$2"; shift 2 ;;
     --from)  FROM="$2"; shift 2 ;;
     --root)  ROOT="$2"; shift 2 ;;
     --out)   OUT="$2"; shift 2 ;;
-    -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -62,6 +65,87 @@ CTR_DIR="$ROOT/containers"
 
 TS=$(date +%Y%m%d-%H%M%S)
 SCRIPT_DIR=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+
+# =====================================================================
+#  WHOIS – map an overlay2 directory to images / containers
+# =====================================================================
+if [[ $MODE == whois ]]; then
+  docker info >/dev/null 2>&1 || die "Docker is not running – --whois needs the daemon"
+  # accept: bare id, /…/overlay2/<id>, /…/overlay2/<id>/diff/…, short symlink l/XXXX
+  ID=$WHOIS
+  [[ $ID == */l/* ]] && ID=$(readlink -f "$ID")
+  ID=${ID#"$OVERLAY"/}; ID=${ID%%/*}
+  [[ -d $OVERLAY/$ID ]] || die "$OVERLAY/$ID does not exist"
+  echo "overlay2 dir : $ID"
+  echo "size         : $(du -sh "$OVERLAY/$ID/diff" 2>/dev/null | cut -f1)"
+  echo "mtime        : $(stat -c %y "$OVERLAY/$ID" | cut -c1-19)"
+  found=0
+
+  # --- image layer? (cache-id -> chain-id) ---
+  CHAIN=$({ grep -lx "$ID" "$LAYERS_DB"/*/cache-id 2>/dev/null || true; } | head -1 | awk -F/ '{print $(NF-1)}')
+  if [[ -n $CHAIN ]]; then
+    found=1
+    echo "type         : image layer"
+    echo "chain-id     : sha256:$CHAIN"
+    echo "diff-id      : $(rd "$LAYERS_DB/$CHAIN/diff")"
+    P=$(rd "$LAYERS_DB/$CHAIN/parent"); echo "parent       : ${P:-(base layer)}"
+    echo "layer size   : $(( $(rd "$LAYERS_DB/$CHAIN/size") / 1024 / 1024 )) MB (diff tar)"
+    echo
+    echo "Images containing this layer (position = layer index from bottom):"
+    docker image ls -aq | sort -u | while read -r img; do
+      mapfile -t diffs < <(docker image inspect --format '{{range .RootFS.Layers}}{{println .}}{{end}}' "$img")
+      chain=""; pos=0
+      for d in "${diffs[@]}"; do
+        pos=$((pos+1))
+        if [[ -z $chain ]]; then chain="$d"; else chain="sha256:$(printf '%s %s' "$chain" "$d" | sha256sum | cut -d' ' -f1)"; fi
+        if [[ ${chain#sha256:} == "$CHAIN" ]]; then
+          tags=$(docker image inspect --format '{{join .RepoTags ", "}}' "$img"); [[ -n $tags ]] || tags="<none>"
+          printf '  %-14s %s  (layer %d/%d)\n' "${img#sha256:}" "$tags" "$pos" "${#diffs[@]}"
+          echo "$img" >> "/tmp/.whois_imgs.$$"
+        fi
+      done
+    done
+    if [[ -s /tmp/.whois_imgs.$$ ]]; then
+      echo
+      echo "Containers running those images:"
+      docker ps -a --no-trunc --format '{{.ID}} {{.Image}} {{.Names}} {{.Status}}' | while read -r cid cimg cname cstatus; do
+        ciid=$(docker inspect --format '{{.Image}}' "$cid")
+        if grep -qx "$ciid" "/tmp/.whois_imgs.$$"; then printf '  %-14s %-30s %-25s %s\n' "${cid:0:12}" "$cname" "$cimg" "$cstatus"; fi
+      done
+    else
+      echo "  (none – layer is not part of any current image; candidate for reconcile)"
+    fi
+    rm -f "/tmp/.whois_imgs.$$"
+  fi
+
+  # --- container R/W layer? (mount-id -> container id) ---
+  BASE=${ID%-init}
+  CID=$({ grep -lx "$BASE" "$MOUNTS_DB"/*/mount-id 2>/dev/null || true; } | head -1 | awk -F/ '{print $(NF-1)}')
+  if [[ -n $CID ]]; then
+    found=1
+    [[ $ID == *-init ]] && echo "type         : container init layer" || echo "type         : container R/W layer"
+    echo "container id : $CID"
+    if docker inspect "$CID" >/dev/null 2>&1; then
+      docker inspect --format '  name   : {{.Name}}
+  image  : {{.Config.Image}} ({{.Image}})
+  state  : {{.State.Status}}  (started {{.State.StartedAt}})
+  created: {{.Created}}' "$CID"
+    else
+      echo "  (container no longer exists – dead entry, candidate for reconcile)"
+    fi
+  fi
+
+  # --- referenced as LowerDir by anything right now? ---
+  echo
+  echo "Direct references in GraphDriver.Data (containers):"
+  REFS=$(docker ps -aq | xargs -r -n 100 docker inspect --format '{{.Name}} {{json .GraphDriver.Data}}' 2>/dev/null \
+    | { grep -F "$OVERLAY/$ID" || true; } | awk '{print "  " substr($1,2)}')
+  echo "${REFS:-  (none)}"
+
+  [[ $found -eq 1 ]] || echo "type         : UNKNOWN – not in layerdb (orphan directory)"
+  exit 0
+fi
+
 OUT=${OUT:-$SCRIPT_DIR/audit/reconcile-$TS}
 mkdir -p "$OUT"
 log "mode=$MODE root=$ROOT report=$OUT"

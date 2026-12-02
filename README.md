@@ -5,7 +5,7 @@ own `README.md` (purpose, usage, pitfalls). This file is the index.
 
 | Directory | Purpose |
 |---|---|
-| [`docker-overlay2-reconcile/`](docker-overlay2-reconcile/) | Find and quarantine Docker `overlay2` layers that belong to non-existent containers or unreferenced images – the stuff `docker system prune` cannot see. Dry-run + `--apply` with quarantine and `RESTORE.sh`. |
+| [`docker-overlay2-reconcile/`](docker-overlay2-reconcile/) | `--whois`: map an overlay2 path (e.g. from a security scanner) to the image/container that owns it. Find and quarantine Docker `overlay2` layers that belong to non-existent containers or unreferenced images – the stuff `docker system prune` cannot see. Dry-run + `--apply` with quarantine and `RESTORE.sh`. |
 
 ## Conventions
 
