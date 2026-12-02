@@ -208,6 +208,7 @@ collect_used_chains() {
 compute_dead_layers() {
   awk 'NR==FNR{u[$1];next} ($2 in u){print $1}' "$OUT/used_cacheids.txt" "$OUT/layer_table.txt" | sort -u > "$OUT/live_by_cacheid.txt"
   comm -12 "$OUT/layer_chains_all.txt" "$OUT/used_chains.txt" > "$OUT/live_by_chain.txt"
+  # the two checks must agree (chain-check may include extra ancestors; cacheid-check includes LowerDir, so should too)
   comm -3 "$OUT/live_by_cacheid.txt" "$OUT/live_by_chain.txt" > "$OUT/check_disagreement.txt"
   cat "$OUT/live_by_cacheid.txt" "$OUT/live_by_chain.txt" | sort -u > "$OUT/layer_live.txt"
   comm -23 "$OUT/layer_chains_all.txt" "$OUT/layer_live.txt" > "$OUT/layer_dead.txt"
@@ -231,6 +232,7 @@ run_checks() {
   cat "$OUT/ov_live_ctr.txt" "$OUT/ov_live_layer.txt" "$OUT/used_cacheids.txt" | sort -u > "$OUT/ov_live.txt"
   comm -12 "$OUT/ov_dead.txt" "$OUT/ov_live.txt" > "$OUT/conflict_overlap.txt"
   [[ -s $OUT/conflict_overlap.txt ]] && die "dead/live overlay2 overlap – see $OUT/conflict_overlap.txt"
+  # nothing dead may be mounted or appear in any mount option
   # (grep returns 1 when Docker is stopped and nothing is mounted -> must not trip set -e/pipefail)
   { grep -oE "${OVERLAY}/[A-Za-z0-9_-]+" /proc/mounts || true; } | sed "s#^${OVERLAY}/##" | sort -u > "$OUT/mounted.txt"
   # /proc/mounts shows short symlink names (l/XXXX) for lowerdir; resolve them
@@ -238,9 +240,11 @@ run_checks() {
     | sed "s#^${OVERLAY}/##; s#/diff\$##" | sort -u >> "$OUT/mounted.txt"; sort -u -o "$OUT/mounted.txt" "$OUT/mounted.txt"
   comm -12 "$OUT/ov_dead.txt" "$OUT/mounted.txt" > "$OUT/conflict_mounted.txt"
   [[ -s $OUT/conflict_mounted.txt ]] && die "dead overlay2 dirs are mounted – see $OUT/conflict_mounted.txt"
+  # no live layer may have a dead parent
   awk 'NR==FNR{d[$1];next} ($3 in d){print $1" parent "$3}' "$OUT/layer_dead.txt" \
     <(grep -Fwf "$OUT/layer_live.txt" "$OUT/layer_table.txt" || true) > "$OUT/conflict_parent.txt"
   [[ -s $OUT/conflict_parent.txt ]] && die "live layer has dead parent – see $OUT/conflict_parent.txt"
+  # dead ctr must have no containers/ dir
   comm -12 "$OUT/ctr_dead.txt" "$OUT/ctr_dir.txt" > "$OUT/conflict_ctrdir.txt"
   [[ -s $OUT/conflict_ctrdir.txt ]] && die "dead container has containers/ dir – see $OUT/conflict_ctrdir.txt"
   log "safety checks passed"
@@ -300,6 +304,7 @@ cp "$FROM/used_cacheids.txt" "$OUT/used_cacheids.txt"          # from running da
 collect_used_chains; cat "$FROM/used_chains.txt" "$OUT/used_chains.txt" | sort -u > "$OUT/used_chains.tmp"; mv "$OUT/used_chains.tmp" "$OUT/used_chains.txt"
 compute_dead_layers
 : > "$OUT/err_inspect.txt"
+# nothing may be dead now that was not dead in dry-run
 comm -23 "$OUT/ctr_dead.txt"   "$FROM/ctr_dead.txt"   > "$OUT/unexpected_ctr.txt"
 comm -23 "$OUT/layer_dead.txt" "$FROM/layer_dead.txt" > "$OUT/unexpected_layer.txt"
 [[ -s $OUT/unexpected_ctr.txt || -s $OUT/unexpected_layer.txt ]] && die "new dead objects not seen in dry-run – re-run dry-run ($OUT/unexpected_*.txt)"
